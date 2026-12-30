@@ -12,6 +12,7 @@ pub struct AppSettings {
     pub threads: String,
     pub resize: String,
     pub quality: String,
+    pub fast: bool,
     pub delete_source: bool,
     pub delete_temp: bool,
     pub copy_final: bool,
@@ -34,6 +35,7 @@ impl Default for AppSettings {
             threads: String::new(),
             resize: "100%".to_string(),
             quality: "67".to_string(),
+            fast: false,
             delete_source: false,
             delete_temp: true,
             copy_final: true,
@@ -68,10 +70,13 @@ mod tests {
 
     #[test]
     fn serde_roundtrip_preserves_fields() {
-        let mut s = AppSettings::default();
-        s.source_items = vec!["C:\\comics".to_string()];
-        s.quality = "80".to_string();
-        s.trim_pages = false;
+        let s = AppSettings {
+            source_items: vec!["C:\\comics".to_string()],
+            quality: "80".to_string(),
+            trim_pages: false,
+            fast: true,
+            ..Default::default()
+        };
 
         let json = serde_json::to_string(&s).unwrap();
         let back: AppSettings = serde_json::from_str(&json).unwrap();
@@ -79,6 +84,7 @@ mod tests {
         assert_eq!(back.source_items, s.source_items);
         assert_eq!(back.quality, "80");
         assert!(!back.trim_pages);
+        assert!(back.fast);
         assert_eq!(back.zip_mode, "single");
         assert!(back.delete_temp);
     }
@@ -95,6 +101,7 @@ mod tests {
         assert!(loaded.delete_temp);
         assert!(loaded.copy_final);
         assert!(loaded.trim_pages);
+        assert!(!loaded.fast);
         assert!(!loaded.smart_trim_pages);
         assert_eq!(loaded.trim_min_size, "75");
         assert_eq!(loaded.smart_trim_threshold, "97");

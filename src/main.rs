@@ -15,17 +15,17 @@ use std::thread;
 use processor::{ComicProcessor, ProcessorContext, ProgressReport};
 use settings::AppSettings;
 
-const ACCENT: egui::Color32 = egui::Color32::from_rgb(0x4C, 0x9E, 0xF8);
-const ACCENT_DIM: egui::Color32 = egui::Color32::from_rgb(0x7F, 0xB8, 0xE8);
-const BG_SIDE: egui::Color32 = egui::Color32::from_rgb(0x15, 0x17, 0x1C);
-const BG_CENTRAL: egui::Color32 = egui::Color32::from_rgb(0x1A, 0x1D, 0x23);
-const BG_BOTTOM: egui::Color32 = egui::Color32::from_rgb(0x10, 0x12, 0x16);
-const CARD_FILL: egui::Color32 = egui::Color32::from_rgb(0x20, 0x24, 0x2B);
-const CARD_STROKE: egui::Color32 = egui::Color32::from_rgb(0x2A, 0x2F, 0x38);
-const TEXT_MAIN: egui::Color32 = egui::Color32::from_rgb(0xD8, 0xDB, 0xDF);
-const TEXT_WEAK: egui::Color32 = egui::Color32::from_rgb(0x8B, 0x91, 0x99);
-const LOG_ERROR: egui::Color32 = egui::Color32::from_rgb(0xF2, 0x8B, 0x82);
-const LOG_WARN: egui::Color32 = egui::Color32::from_rgb(0xF2, 0xC9, 0x4C);
+use egui::{Color32, RichText, Stroke, vec2};
+
+const ACCENT: Color32 = Color32::from_rgb(99, 222, 189);
+const BG_SIDE: Color32 = Color32::from_rgb(24, 31, 43);
+const BG_CENTRAL: Color32 = Color32::from_rgb(16, 22, 32);
+const CARD_FILL: Color32 = Color32::from_rgb(26, 35, 48);
+const CARD_STROKE: Color32 = Color32::from_rgb(51, 65, 83);
+const TEXT_MAIN: Color32 = Color32::from_rgb(230, 237, 247);
+const TEXT_WEAK: Color32 = Color32::from_rgb(162, 178, 200);
+const LOG_ERROR: Color32 = Color32::from_rgb(255, 142, 137);
+const LOG_WARN: Color32 = Color32::from_rgb(255, 199, 110);
 
 fn main() -> Result<(), eframe::Error> {
     // Headless benchmark mode: `comic_converter.exe --benchmark <sources...> [options]`
@@ -38,12 +38,16 @@ fn main() -> Result<(), eframe::Error> {
 
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_inner_size([1000.0, 680.0])
-            .with_min_inner_size([860.0, 600.0]),
+            .with_inner_size([1040.0, 720.0])
+            .with_min_inner_size([860.0, 600.0])
+            .with_icon(eframe::icon_data::from_png_bytes(include_bytes!(
+                "../assets/comic_converter.png"
+            ))
+            .expect("invalid embedded application icon")),
         ..Default::default()
     };
     eframe::run_native(
-        "Comic Converter Rust",
+        "Comic Converter",
         options,
         Box::new(|cc| {
             apply_style(&cc.egui_ctx);
@@ -53,12 +57,12 @@ fn main() -> Result<(), eframe::Error> {
 }
 
 fn apply_style(ctx: &egui::Context) {
+    ctx.set_theme(egui::Theme::Dark);
     let mut style = (*ctx.global_style()).clone();
 
-    style.text_styles.insert(
-        egui::TextStyle::Heading,
-        egui::FontId::proportional(18.0),
-    );
+    style
+        .text_styles
+        .insert(egui::TextStyle::Heading, egui::FontId::proportional(18.0));
     style
         .text_styles
         .insert(egui::TextStyle::Body, egui::FontId::proportional(14.0));
@@ -72,7 +76,7 @@ fn apply_style(ctx: &egui::Context) {
         .text_styles
         .insert(egui::TextStyle::Monospace, egui::FontId::monospace(12.0));
 
-    style.spacing.item_spacing = egui::vec2(10.0, 8.0);
+    style.spacing.item_spacing = egui::vec2(10.0, 7.0);
     style.spacing.button_padding = egui::vec2(12.0, 5.0);
 
     style.visuals = egui::Visuals::dark();
@@ -80,12 +84,19 @@ fn apply_style(ctx: &egui::Context) {
     style.visuals.window_fill = BG_CENTRAL;
     style.visuals.extreme_bg_color = egui::Color32::from_rgb(0x12, 0x14, 0x18);
     style.visuals.faint_bg_color = egui::Color32::from_rgb(0x1E, 0x22, 0x28);
-    style.visuals.override_text_color = Some(TEXT_MAIN);
-    style.visuals.selection.bg_fill = ACCENT;
+    style.visuals.widgets.noninteractive.fg_stroke.color = TEXT_MAIN;
+    style.visuals.widgets.inactive.fg_stroke.color = TEXT_MAIN;
+    style.visuals.widgets.noninteractive.bg_stroke.color = CARD_STROKE;
+    style.visuals.weak_text_color = Some(TEXT_WEAK);
+    style.visuals.widgets.inactive.bg_fill = BG_CENTRAL;
+    style.visuals.widgets.inactive.bg_stroke = Stroke::new(1.0, CARD_STROKE);
+    style.visuals.widgets.hovered.bg_stroke = Stroke::new(1.0, ACCENT);
+    style.visuals.widgets.active.bg_stroke = Stroke::new(1.0, ACCENT);
+    style.visuals.selection.bg_fill = Color32::from_rgb(31, 83, 79);
     style.visuals.selection.stroke = egui::Stroke::new(1.0, ACCENT);
     style.visuals.hyperlink_color = ACCENT;
 
-    let radius = egui::CornerRadius::same(6);
+    let radius = egui::CornerRadius::same(4);
     style.visuals.widgets.noninteractive.corner_radius = radius;
     style.visuals.widgets.inactive.corner_radius = radius;
     style.visuals.widgets.hovered.corner_radius = radius;
@@ -93,7 +104,7 @@ fn apply_style(ctx: &egui::Context) {
 
     style.visuals.widgets.inactive.weak_bg_fill = egui::Color32::from_rgb(0x26, 0x2B, 0x33);
     style.visuals.widgets.hovered.weak_bg_fill = egui::Color32::from_rgb(0x30, 0x37, 0x40);
-    style.visuals.widgets.active.bg_fill = ACCENT;
+    style.visuals.widgets.active.bg_fill = Color32::from_rgb(27, 79, 76);
 
     ctx.set_global_style(style);
 }
@@ -101,7 +112,9 @@ fn apply_style(ctx: &egui::Context) {
 struct ComicConverterApp {
     settings: AppSettings,
     settings_path: PathBuf,
-    log_text: String,
+    log: std::collections::VecDeque<String>,
+    failed: bool,
+    warned: bool,
     progress: usize,
     is_processing: bool,
 
@@ -126,7 +139,9 @@ impl ComicConverterApp {
         Self {
             settings,
             settings_path,
-            log_text: String::new(),
+            log: Default::default(),
+            failed: false,
+            warned: false,
             progress: 0,
             is_processing: false,
             progress_rx: None,
@@ -139,45 +154,47 @@ impl ComicConverterApp {
 
     fn log_msg(&mut self, msg: &str) {
         let time = chrono::Local::now().format("%H:%M:%S");
-        self.log_text.push_str(&format!("[{}] {}\n", time, msg));
-        // Keep the log bounded so long runs don't grow memory indefinitely.
-        if self.log_text.len() > 512 * 1024 {
-            let cut = self.log_text.len() - 256 * 1024;
-            let split = self.log_text[cut..].find('\n').map(|i| cut + i + 1).unwrap_or(cut);
-            self.log_text.drain(..split);
+        self.failed |= msg.starts_with("ERROR:") || msg.starts_with("FATAL ERROR:");
+        self.warned |= msg.starts_with("WARNING:");
+        for line in msg.lines() {
+            if self.log.len() == 4096 {
+                self.log.pop_front();
+            }
+            self.log.push_back(format!("{time}   {line}"));
         }
     }
 
     fn start_processing(&mut self) {
+        self.failed = false;
+        self.warned = false;
+        self.progress = 0;
+        self.log.clear();
         if self.settings.source_items.is_empty()
             || self.settings.temp_folder.trim().is_empty()
-            || self.settings.final_folder.trim().is_empty()
+            || (self.settings.copy_final && self.settings.final_folder.trim().is_empty())
         {
-            self.log_msg("ERROR: Please add items to process and select Temp and Final folders.");
+            self.log_msg("ERROR: Add sources and select the required folders.");
             return;
         }
-
-        let threads = match self.settings.threads.trim().parse::<usize>() {
-            Ok(n) if n >= 1 => n,
-            _ => {
-                let n = num_cpus::get();
-                self.log_msg(&format!("Invalid thread count '{}', using {}.", self.settings.threads, n));
-                n
-            }
+        let Ok(threads) = self.settings.threads.trim().parse::<usize>() else {
+            self.log_msg("ERROR: Enter a valid thread count.");
+            return;
         };
-        let quality = match self.settings.quality.trim().parse::<f32>() {
-            Ok(q) if (0.0..=100.0).contains(&q) => q,
-            _ => {
-                self.log_msg("Invalid quality value, using 67.");
-                67.0
-            }
+        if !(1..=num_cpus::get() * 4).contains(&threads) {
+            self.log_msg(&format!(
+                "ERROR: Use between 1 and {} threads.",
+                num_cpus::get() * 4
+            ));
+            return;
+        }
+        let Ok(quality) = self.settings.quality.trim().parse::<f32>() else {
+            self.log_msg("ERROR: Enter a WebP quality between 0 and 100.");
+            return;
         };
-
+        if let Err(e) = self.settings.save(&self.settings_path) {
+            self.log_msg(&format!("WARNING: Could not save settings: {e}"));
+        }
         self.is_processing = true;
-        self.progress = 0;
-        self.log_text.clear();
-        self.log_msg("Process started...");
-
         let (tx, rx) = mpsc::channel();
         self.progress_rx = Some(rx);
 
@@ -191,13 +208,19 @@ impl ComicConverterApp {
             threads,
             resize: s.resize,
             quality,
+            fast: s.fast,
             delete_source: s.delete_source,
             copy_final: s.copy_final,
             trim_pages: s.trim_pages,
             smart_trim_pages: s.smart_trim_pages,
-            trim_min_size: s.trim_min_size.parse::<f64>().unwrap_or(75.0).clamp(0.0, 100.0) / 100.0,
-            smart_trim_threshold: s.smart_trim_threshold.parse::<f64>().unwrap_or(97.0).clamp(0.0, 100.0) / 100.0,
-            smart_trim_tolerance: s.smart_trim_tolerance.parse().unwrap_or(8.0),
+            trim_min_size: s.trim_min_size.trim().parse::<f64>().unwrap_or(f64::NAN) / 100.0,
+            smart_trim_threshold: s
+                .smart_trim_threshold
+                .trim()
+                .parse::<f64>()
+                .unwrap_or(f64::NAN)
+                / 100.0,
+            smart_trim_tolerance: s.smart_trim_tolerance.trim().parse().unwrap_or(f64::NAN),
             zip_mode: s.zip_mode,
             delete_temp: s.delete_temp,
             include_range_in_name: s.include_range_in_name,
@@ -245,7 +268,9 @@ impl ComicConverterApp {
                 done = true;
                 continue;
             }
-            self.progress = pct;
+            if !msg.starts_with("FATAL ERROR") {
+                self.progress = self.progress.max(pct);
+            }
             self.log_msg(&msg);
         }
 
@@ -260,245 +285,333 @@ impl ComicConverterApp {
         }
     }
 
-    fn action_bar(ui: &mut egui::Ui, app: &mut Self) {
+    fn action_bar(&mut self, ui: &mut egui::Ui) {
+        let count = self.settings.source_items.len();
+        let (label, color) = if self.is_processing {
+            (format!("Converting   {}%", self.progress), ACCENT)
+        } else if self.failed {
+            ("Conversion failed".into(), LOG_ERROR)
+        } else if self.progress == 100 {
+            if self.warned {
+                ("Finished with warnings".into(), LOG_WARN)
+            } else {
+                ("Conversion complete".into(), ACCENT)
+            }
+        } else if count == 0 {
+            ("Waiting for files".into(), TEXT_WEAK)
+        } else {
+            (format!("Ready   ·   {count} queued"), TEXT_MAIN)
+        };
         ui.horizontal(|ui| {
-            let label = if app.is_processing { "Working..." } else { "Start" };
-            let btn = egui::Button::new(egui::RichText::new(label).strong())
-                .min_size(egui::vec2(130.0, 32.0))
-                .fill(if app.is_processing {
-                    egui::Color32::from_rgb(0x2A, 0x2F, 0x36)
-                } else {
-                    ACCENT
-                });
-            if ui.add_enabled(!app.is_processing, btn).clicked() {
-                app.save_settings();
-                app.start_processing();
+            ui.add_sized(
+                [185.0, 38.0],
+                egui::Label::new(RichText::new(label).color(color)),
+            );
+            ui.add(
+                egui::ProgressBar::new(self.progress as f32 / 100.0)
+                    .desired_width(ui.available_width() - 192.0)
+                    .desired_height(7.0)
+                    .fill(color),
+            );
+            let title = if self.is_processing {
+                "Converting…"
+            } else {
+                "Start conversion"
+            };
+            let button = egui::Button::new(RichText::new(title).color(BG_CENTRAL).strong())
+                .fill(ACCENT)
+                .min_size(vec2(180.0, 38.0));
+            if ui
+                .add_enabled(!self.is_processing && count > 0, button)
+                .clicked()
+            {
+                self.start_processing();
             }
-            if app.is_processing {
-                ui.spinner();
-            }
-
-            let bar = egui::ProgressBar::new(app.progress as f32 / 100.0)
-                .desired_height(20.0)
-                .text(format!("{}%", app.progress));
-            ui.add_sized(egui::vec2(ui.available_width(), 20.0), bar);
         });
     }
 
-    fn options_panel(ui: &mut egui::Ui, app: &mut Self) {
-        egui::ScrollArea::vertical()
-            .auto_shrink(false)
-            .show(ui, |ui| {
-                section_header(ui, "Options");
-                checkbox_row(
-                    ui,
-                    &mut app.settings.delete_source,
-                    "Delete Source if final size is smaller",
-                    "Deletes the original archive/folder after conversion,\nbut only if the converted result is smaller than the source.",
+    fn options_panel(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal(|ui| {
+            let (r, _) = ui.allocate_exact_size(vec2(32.0, 32.0), egui::Sense::hover());
+            let p = ui.painter();
+            p.rect_filled(r, 8, ACCENT);
+            for (x, w, dy, h) in [(6., 8., 6., 20.), (16., 10., 6., 8.), (16., 10., 16., 10.)] {
+                p.rect_filled(
+                    egui::Rect::from_min_size(r.min + vec2(x, dy), vec2(w, h)),
+                    1,
+                    BG_SIDE,
                 );
-                checkbox_row(
-                    ui,
-                    &mut app.settings.delete_temp,
-                    "Delete Temp Folder at end",
-                    "Removes the whole temp working folder when processing finishes.",
-                );
-                checkbox_row(
-                    ui,
-                    &mut app.settings.copy_final,
-                    "Copy final zip to Final Output Folder",
-                    "Copies the resulting CBZ/zip files to the final output folder.",
-                );
-                checkbox_row(
-                    ui,
-                    &mut app.settings.trim_pages,
-                    "Trim pages (remove borders)",
-                    "Automatically crops white/black borders around each page.",
-                );
-                checkbox_row(
-                    ui,
-                    &mut app.settings.smart_trim_pages,
-                    "Smart Trim (ignore small elements like page numbers)",
-                    "Trims borders where \u{2265}97% of pixels match the background,\neven if a page number interrupts the edge.",
-                );
-                checkbox_row(
-                    ui,
-                    &mut app.settings.include_range_in_name,
-                    "Include volume/chapter range in name",
-                    "Adds the detected volume/chapter range to the output file name.",
-                );
-
-                egui::CollapsingHeader::new("Trim Settings")
-                    .default_open(false)
-                    .show(ui, |ui| {
-                        field_row_tooltip(ui, "Min Size (%)", &mut app.settings.trim_min_size, "Minimum size after trim (default 75)");
-                        field_row_tooltip(ui, "Smart Threshold (%)", &mut app.settings.smart_trim_threshold, "Percentage of background pixels (default 97)");
-                        field_row_tooltip(ui, "Smart Tolerance (%)", &mut app.settings.smart_trim_tolerance, "Color distance tolerance (default 8)");
-                    });
-
-                section_header(ui, "Conversion Settings");
-                field_row_tooltip(ui, "Threads", &mut app.settings.threads, "Number of parallel conversions");
-                field_row_tooltip(ui, "Quality (1-100)", &mut app.settings.quality, "WebP Quality level");
-                field_row_tooltip(ui, "Resize (%)", &mut app.settings.resize, "Image resize percentage (e.g., 100 keeps original size)");
-
-                section_header(ui, "Zip Mode");
-                radio_row(ui, &mut app.settings.zip_mode, "single", "Single (One CBZ for all)", "All processed items are packed into one single CBZ file.");
-                radio_row(ui, &mut app.settings.zip_mode, "individual", "Individual (One CBZ per folder/file)", "Each folder/file becomes its own CBZ file.");
-                radio_row(ui, &mut app.settings.zip_mode, "none", "None (Keep folder structure)", "No zipping; the converted folder structure is kept as-is.");
-                ui.add_space(8.0);
+            }
+            ui.label(RichText::new("Comic Converter").strong().size(21.0));
+        });
+        ui.add_space(6.0);
+        ui.separator();
+        if self.is_processing {
+            ui.disable();
+        }
+        let s = &mut self.settings;
+        egui::ScrollArea::vertical().id_salt("options").auto_shrink(false).show(ui,|ui|{
+            section_header(ui,"WebP encoding");
+            field_row_tooltip(ui,"Quality  (0–100)",&mut s.quality,"Higher values preserve more detail and increase file size.");
+            field_row_tooltip(ui,"Resize  (%)",&mut s.resize,"100% keeps the cropped page at its original resolution.");
+            field_row_tooltip(ui,"Worker threads",&mut s.threads,"Number of pages to process in parallel.");
+            checkbox_row(ui,&mut s.fast,"Fast encoding","Spend less time compressing. File size and image detail may change.");
+            ui.add_space(4.0);
+            ui.separator();
+            section_header(ui,"Page borders");
+            checkbox_row(ui,&mut s.trim_pages,"Trim uniform borders","Crop solid margins around the page.");
+            checkbox_row(ui,&mut s.smart_trim_pages,"Smart trim","Ignore small marks such as page numbers in the margin.");
+            egui::CollapsingHeader::new("Trim settings").show(ui,|ui|{
+                field_row_tooltip(ui,"Keep at least (%)",&mut s.trim_min_size,"Minimum width and height relative to the original page.");
+                field_row_tooltip(ui,"Background (%)",&mut s.smart_trim_threshold,"Minimum percentage of matching pixels.");
+                field_row_tooltip(ui,"Tolerance (%)",&mut s.smart_trim_tolerance,"Tolerance for background color differences.");
             });
+            ui.add_space(4.0);
+            ui.separator();
+            section_header(ui,"Output format");
+            radio_row(ui,&mut s.zip_mode,"single","One combined CBZ","Group all pages in a single comic.");
+            radio_row(ui,&mut s.zip_mode,"individual","One CBZ per source","Separate archives and folders.");
+            radio_row(ui,&mut s.zip_mode,"none","Folders only","Keep the converted folder structure.");
+            ui.add_enabled_ui(s.zip_mode!="individual",|ui|{
+                checkbox_row(ui,&mut s.include_range_in_name,"Include volume range","Add detected volume or chapter range to the output name.");
+            });
+            ui.add_space(4.0);
+            ui.separator();
+            section_header(ui,"File handling");
+            checkbox_row(ui,&mut s.copy_final,"Use output folder","Turn off to save next to the working folder.");
+            checkbox_row(ui,&mut s.delete_temp,"Clean up temporary files","Remove only this run's working files.");
+            ui.checkbox(&mut s.delete_source,RichText::new("Delete originals if smaller").color(LOG_WARN))
+                .on_hover_text("Permanently remove originals only after a successful conversion to a smaller result.");
+        });
     }
 
-    fn sources_section(ui: &mut egui::Ui, app: &mut Self) {
+    fn add_paths(&mut self, paths: impl IntoIterator<Item = PathBuf>) {
+        for path in paths {
+            let item = path.to_string_lossy().into_owned();
+            if !self.settings.source_items.contains(&item) {
+                self.settings.source_items.push(item);
+            }
+        }
+        self.reset_status();
+    }
+
+    fn reset_status(&mut self) {
+        self.failed = false;
+        self.warned = false;
+        self.progress = 0;
+    }
+
+    fn sources_section(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
-            ui.heading("Sources");
+            ui.label(RichText::new("Queue").size(23.0).strong());
+            ui.label(
+                RichText::new(self.settings.source_items.len().to_string())
+                    .color(ACCENT)
+                    .size(18.0),
+            );
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.button("Clear").clicked() {
-                    app.settings.source_items.clear();
+                if ui
+                    .button(RichText::new("+  Add files").color(ACCENT))
+                    .clicked()
+                    && let Some(files) = FileDialog::new().pick_files()
+                {
+                    self.add_paths(files);
                 }
-                if ui.button("Add Files").clicked() {
-                    if let Some(files) = FileDialog::new().pick_files() {
-                        for f in files {
-                            let path_str = f.to_string_lossy().to_string();
-                            if !app.settings.source_items.contains(&path_str) {
-                                app.settings.source_items.push(path_str);
-                            }
-                        }
-                    }
+                if ui.button("Add folder").clicked()
+                    && let Some(folders) = FileDialog::new().pick_folders()
+                {
+                    self.add_paths(folders);
                 }
-                if ui.button("Add Folder").clicked() {
-                    if let Some(folders) = FileDialog::new().pick_folders() {
-                        for f in folders {
-                            let path_str = f.to_string_lossy().to_string();
-                            if !app.settings.source_items.contains(&path_str) {
-                                app.settings.source_items.push(path_str);
-                            }
-                        }
-                    }
+                if !self.settings.source_items.is_empty() && ui.button("Clear").clicked() {
+                    self.settings.source_items.clear();
+                    self.reset_status();
                 }
             });
         });
-        ui.add_space(2.0);
-
+        ui.add_space(1.0);
+        let height = (ui.available_height() * 0.32).clamp(116.0, 300.0);
+        let hovered = ui.input(|i| !i.raw.hovered_files.is_empty());
+        let stroke = if hovered { ACCENT } else { CARD_STROKE };
         egui::Frame::new()
             .fill(CARD_FILL)
-            .stroke(egui::Stroke::new(1.0, CARD_STROKE))
-            .corner_radius(egui::CornerRadius::same(6))
-            .inner_margin(egui::Margin::same(8))
+            .stroke(Stroke::new(1.0, stroke))
+            .corner_radius(10)
+            .inner_margin(10)
             .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                if self.settings.source_items.is_empty() {
+                    let (r, _) = ui.allocate_exact_size(
+                        vec2(ui.available_width(), height),
+                        egui::Sense::hover(),
+                    );
+                    let p = ui.painter();
+                    let c = r.center() - vec2(0.0, 25.0);
+                    let line = Stroke::new(2.0, ACCENT);
+                    p.line_segment([c - vec2(0., 14.), c + vec2(0., 3.)], line);
+                    p.line(
+                        vec![c + vec2(-7., -4.), c + vec2(0., 3.), c + vec2(7., -4.)],
+                        line,
+                    );
+                    p.line(
+                        vec![
+                            c + vec2(-14., 3.),
+                            c + vec2(-14., 10.),
+                            c + vec2(14., 10.),
+                            c + vec2(14., 3.),
+                        ],
+                        line,
+                    );
+                    p.text(
+                        r.center() + vec2(0., 8.),
+                        egui::Align2::CENTER_CENTER,
+                        "Drop comics or folders here",
+                        egui::FontId::proportional(17.),
+                        TEXT_MAIN,
+                    );
+                    p.text(
+                        r.center() + vec2(0., 32.),
+                        egui::Align2::CENTER_CENTER,
+                        "CBZ, CBR, ZIP, RAR, 7z or images",
+                        egui::FontId::proportional(13.),
+                        TEXT_WEAK,
+                    );
+                } else {
+                    let mut remove = None;
+                    egui::ScrollArea::vertical()
+                        .id_salt("queue")
+                        .max_height(height)
+                        .auto_shrink(false)
+                        .show(ui, |ui| {
+                            for (i, item) in self.settings.source_items.iter().enumerate() {
+                                let path = std::path::Path::new(item);
+                                let name =
+                                    path.file_name().and_then(|n| n.to_str()).unwrap_or(item);
+                                let kind = path
+                                    .extension()
+                                    .and_then(|n| n.to_str())
+                                    .filter(|n| n.len() <= 5)
+                                    .unwrap_or("DIR")
+                                    .to_uppercase();
+                                ui.horizontal(|ui| {
+                                    ui.add_sized(
+                                        [45., 28.],
+                                        egui::Label::new(
+                                            RichText::new(kind).size(12.).color(ACCENT).strong(),
+                                        ),
+                                    );
+                                    left_label(ui, ui.available_width() - 44., 28., name)
+                                        .on_hover_text(item);
+                                    if ui
+                                        .small_button("×")
+                                        .on_hover_text("Remove from queue")
+                                        .clicked()
+                                    {
+                                        remove = Some(i);
+                                    }
+                                });
+                            }
+                        });
+                    if let Some(i) = remove {
+                        self.settings.source_items.remove(i);
+                        self.reset_status();
+                    }
+                }
+            });
+    }
+
+    fn folders_section(&mut self, ui: &mut egui::Ui) {
+        section_header(ui, "Locations");
+        let s = &mut self.settings;
+        if s.copy_final {
+            path_row(
+                ui,
+                "Output",
+                &mut s.final_folder,
+                "Select an output folder",
+                false,
+            );
+        } else {
+            let folder = std::path::Path::new(&s.temp_folder)
+                .parent()
+                .unwrap_or(std::path::Path::new("."));
+            ui.add(
+                egui::Label::new(format!(
+                    "Output next to working folder   ·   {}",
+                    folder.display()
+                ))
+                .truncate(),
+            );
+        }
+        path_row(
+            ui,
+            "Working",
+            &mut s.temp_folder,
+            "Temporary working folder",
+            false,
+        );
+        path_row(
+            ui,
+            "7-Zip",
+            &mut s.fallback_7z,
+            "Path to 7z.exe for CBR, RAR and 7z",
+            true,
+        );
+    }
+
+    fn log_section(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal(|ui| {
+            section_header(ui, "Activity");
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if !self.log.is_empty() && ui.small_button("Copy log").clicked() {
+                    ui.ctx()
+                        .copy_text(self.log.iter().cloned().collect::<Vec<_>>().join("\n"));
+                }
+            });
+        });
+        egui::Frame::new()
+            .fill(Color32::from_rgb(12, 17, 25))
+            .stroke(Stroke::new(1.0, CARD_STROKE))
+            .corner_radius(8)
+            .inner_margin(10)
+            .show(ui, |ui| {
+                ui.set_min_size(ui.available_size());
+                if self.log.is_empty() {
+                    ui.label(
+                        RichText::new("Conversion details will appear here.").color(TEXT_WEAK),
+                    );
+                    return;
+                }
+                ui.spacing_mut().item_spacing.y = 4.;
                 egui::ScrollArea::vertical()
-                    .max_height(130.0)
+                    .id_salt("activity")
                     .auto_shrink(false)
-                    .show(ui, |ui| {
-                        if app.settings.source_items.is_empty() {
-                            ui.label(
-                                egui::RichText::new("No sources added yet.")
-                                    .color(TEXT_WEAK)
-                                    .size(13.0),
-                            );
-                        }
-                        let mut remove: Option<usize> = None;
-                        for (i, item) in app.settings.source_items.iter().enumerate() {
-                            ui.horizontal(|ui| {
-                                if ui.small_button("X").clicked() {
-                                    remove = Some(i);
-                                }
+                    .stick_to_bottom(true)
+                    .show_rows(
+                        ui,
+                        ui.text_style_height(&egui::TextStyle::Monospace),
+                        self.log.len(),
+                        |ui, range| {
+                            for i in range {
+                                let line = &self.log[i];
+                                let color = if line.contains("ERROR:") {
+                                    LOG_ERROR
+                                } else if line.contains("WARNING:") {
+                                    LOG_WARN
+                                } else if line.contains("Process completed")
+                                    || line.contains("Final converted")
+                                {
+                                    ACCENT
+                                } else {
+                                    TEXT_WEAK
+                                };
                                 ui.add(
-                                    egui::Label::new(
-                                        egui::RichText::new(item).size(13.0),
-                                    )
-                                    .truncate(),
-                                );
-                            });
-                        }
-                        if let Some(i) = remove {
-                            app.settings.source_items.remove(i);
-                        }
-                    });
-            });
-    }
-
-    fn folders_section(ui: &mut egui::Ui, app: &mut Self) {
-        section_header(ui, "Folders");
-
-        let browse_size = egui::vec2(92.0, 22.0);
-        let gap = ui.style().spacing.item_spacing.x;
-
-        let mut browse_temp = false;
-        let mut browse_final = false;
-        let mut browse_7z = false;
-
-        // Field width is derived from the space left after the label, minus the
-        // fixed-size Browse button, so the button always ends flush with the
-        // panel's right edge regardless of font metrics or window size.
-        let path_row = |ui: &mut egui::Ui,
-                            label: &str,
-                            value: &mut String,
-                            tooltip: &str,
-                            browse: &mut bool| {
-            ui.horizontal(|ui| {
-                ui.add_sized(
-                    egui::vec2(90.0, 20.0),
-                    egui::Label::new(egui::RichText::new(label).color(TEXT_WEAK)),
-                );
-                let field_w =
-                    ui.available_width() - browse_size.x - gap;
-                ui.add(
-                    egui::TextEdit::singleline(value).desired_width(field_w.max(120.0)),
-                )
-                .on_hover_text(tooltip);
-                if ui
-                    .add_sized(browse_size, egui::Button::new("Browse..."))
-                    .clicked()
-                {
-                    *browse = true;
-                }
-            });
-        };
-
-        path_row(ui, "Temp Folder", &mut app.settings.temp_folder, "Folder where extraction and conversion happens", &mut browse_temp);
-        path_row(ui, "Final Folder", &mut app.settings.final_folder, "Where the final CBZ files will be copied", &mut browse_final);
-        path_row(ui, "7z.exe Path (Opt)", &mut app.settings.fallback_7z, "Optional path to 7z.exe; needed for CBR/RAR/7z archives.\nLeave empty to use the built-in zip handling.", &mut browse_7z);
-
-        if browse_temp {
-            if let Some(folder) = FileDialog::new().pick_folder() {
-                app.settings.temp_folder = folder.to_string_lossy().to_string();
-            }
-        }
-        if browse_final {
-            if let Some(folder) = FileDialog::new().pick_folder() {
-                app.settings.final_folder = folder.to_string_lossy().to_string();
-            }
-        }
-        if browse_7z {
-            if let Some(file) = FileDialog::new().pick_file() {
-                app.settings.fallback_7z = file.to_string_lossy().to_string();
-            }
-        }
-    }
-
-    fn log_section(ui: &mut egui::Ui, app: &mut Self) {
-        section_header(ui, "Log");
-        let line_height = 17.0;
-        let total = app.log_text.lines().count();
-        egui::ScrollArea::vertical()
-            .auto_shrink(false)
-            .stick_to_bottom(true)
-            .show_rows(ui, line_height, total, |ui, range| {
-                for line in app
-                    .log_text
-                    .lines()
-                    .skip(range.start)
-                    .take(range.end - range.start)
-                {
-                    let color = if line.contains("ERROR") || line.contains("FATAL") {
-                        LOG_ERROR
-                    } else if line.contains("WARNING") || line.contains("WARN") {
-                        LOG_WARN
-                    } else {
-                        TEXT_MAIN
-                    };
-                    ui.label(egui::RichText::new(line).monospace().color(color));
-                }
+                                    egui::Label::new(RichText::new(line).monospace().color(color))
+                                        .truncate(),
+                                )
+                                .on_hover_text(line);
+                            }
+                        },
+                    );
             });
     }
 }
@@ -506,46 +619,52 @@ impl ComicConverterApp {
 impl eframe::App for ComicConverterApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
-
-        egui::Panel::bottom("action_bar")
-            .frame(
-                egui::Frame::new()
-                    .fill(BG_BOTTOM)
-                    .inner_margin(egui::Margin::same(10)),
-            )
-            .show_inside(ui, |ui| {
-                Self::action_bar(ui, self);
+        self.poll_progress(&ctx);
+        if !self.is_processing {
+            let paths = ctx.input(|i| {
+                i.raw
+                    .dropped_files
+                    .iter()
+                    .filter_map(|f| f.path.clone())
+                    .collect::<Vec<_>>()
             });
-
-        egui::Panel::left("options_panel")
-            .default_size(300.0)
+            if !paths.is_empty() {
+                self.add_paths(paths);
+            }
+        }
+        egui::Panel::bottom("action_bar")
+            .resizable(false)
             .frame(
                 egui::Frame::new()
                     .fill(BG_SIDE)
-                    .inner_margin(egui::Margin::same(12)),
+                    .inner_margin(egui::Margin::symmetric(20, 13)),
+            )
+            .show_inside(ui, |ui| self.action_bar(ui));
+        egui::Panel::left("options_panel")
+            .exact_size(286.0)
+            .resizable(false)
+            .frame(
+                egui::Frame::new()
+                    .fill(BG_SIDE)
+                    .inner_margin(egui::Margin::same(18)),
             )
             .show_inside(ui, |ui| {
-                Self::options_panel(ui, self);
+                self.options_panel(ui);
             });
-
         egui::CentralPanel::default()
             .frame(
                 egui::Frame::new()
                     .fill(BG_CENTRAL)
-                    .inner_margin(egui::Margin {
-                        left: 16,
-                        right: 16,
-                        top: 12,
-                        bottom: 12,
-                    }),
+                    .inner_margin(egui::Margin::same(20)),
             )
             .show_inside(ui, |ui| {
-                self.poll_progress(&ctx);
-                Self::sources_section(ui, self);
-                ui.add_space(6.0);
-                Self::folders_section(ui, self);
-                ui.add_space(6.0);
-                Self::log_section(ui, self);
+                ui.add_enabled_ui(!self.is_processing, |ui| {
+                    self.sources_section(ui);
+                    ui.add_space(6.);
+                    self.folders_section(ui);
+                });
+                ui.add_space(6.);
+                self.log_section(ui);
             });
     }
 
@@ -554,16 +673,58 @@ impl eframe::App for ComicConverterApp {
     }
 }
 
+fn left_label(
+    ui: &mut egui::Ui,
+    width: f32,
+    height: f32,
+    label: impl Into<egui::WidgetText>,
+) -> egui::Response {
+    ui.allocate_ui_with_layout(
+        vec2(width, height),
+        egui::Layout::left_to_right(egui::Align::Center),
+        |ui| {
+            ui.set_min_width(width);
+            ui.add(egui::Label::new(label).truncate())
+        },
+    )
+    .inner
+}
+
+fn path_row(ui: &mut egui::Ui, label: &str, value: &mut String, hint: &str, file: bool) {
+    ui.horizontal(|ui| {
+        left_label(ui, 68., 28., RichText::new(label).color(TEXT_WEAK));
+        let width = ui.available_width() - 94.;
+        ui.add_sized(
+            [width, 29.],
+            egui::TextEdit::singleline(value)
+                .margin(egui::Margin::symmetric(8, 5))
+                .hint_text(hint),
+        )
+        .on_hover_text(hint);
+        if ui
+            .add_sized([82., 29.], egui::Button::new("Browse…"))
+            .clicked()
+        {
+            let dialog = FileDialog::new();
+            if let Some(path) = if file {
+                dialog.pick_file()
+            } else {
+                dialog.pick_folder()
+            } {
+                *value = path.to_string_lossy().into_owned();
+            }
+        }
+    });
+}
+
 fn section_header(ui: &mut egui::Ui, title: &str) {
-    ui.add_space(4.0);
     ui.label(
-        egui::RichText::new(title.to_uppercase())
-            .size(11.0)
+        RichText::new(title.to_uppercase())
+            .size(12.)
             .strong()
             .extra_letter_spacing(1.2)
-            .color(ACCENT_DIM),
+            .color(ACCENT),
     );
-    ui.separator();
 }
 
 fn checkbox_row(ui: &mut egui::Ui, checked: &mut bool, text: &str, tooltip: &str) {
@@ -577,14 +738,10 @@ fn radio_row(ui: &mut egui::Ui, value: &mut String, option: &str, text: &str, to
 
 fn field_row_tooltip(ui: &mut egui::Ui, label: &str, value: &mut String, tooltip: &str) {
     ui.horizontal(|ui| {
+        left_label(ui, ui.available_width() - 92., 24., label).on_hover_text(tooltip);
         ui.add_sized(
-            egui::vec2(120.0, 20.0),
-            egui::Label::new(egui::RichText::new(label).color(TEXT_WEAK)),
-        )
-        .on_hover_text(tooltip);
-        ui.add_sized(
-            egui::vec2(ui.available_width(), 20.0),
-            egui::TextEdit::singleline(value),
+            [80., 24.],
+            egui::TextEdit::singleline(value).horizontal_align(egui::Align::Center),
         )
         .on_hover_text(tooltip);
     });

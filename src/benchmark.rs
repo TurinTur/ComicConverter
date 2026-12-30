@@ -11,14 +11,15 @@
 //!
 //! Exit code is non-zero if any validation fails, so it can be used in CI.
 
-use crate::processor::{ComicProcessor, ProcessorContext};
+use crate::image_engine::ImageEngine;
+use crate::processor::{ComicProcessor, PhaseTimings, ProcessorContext, Workspace};
 use image::ImageDecoder;
 use std::env;
 use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
-use std::time::Instant;
+
 use zip::ZipArchive;
 
 pub struct BenchmarkConfig {
@@ -29,6 +30,7 @@ pub struct BenchmarkConfig {
     pub threads: usize,
     pub resize: String,
     pub quality: f32,
+    pub fast: bool,
     pub trim_pages: bool,
     pub smart_trim_pages: bool,
     pub trim_min_size: f64,
@@ -36,12 +38,7 @@ pub struct BenchmarkConfig {
     pub smart_trim_tolerance: f64,
 }
 
-pub struct PhaseTimings {
-    pub extract_secs: f64,
-    pub convert_secs: f64,
-    pub archive_secs: f64,
-}
-
+#[derive(Default)]
 pub struct BenchResult {
     pub name: String,
     pub initial_bytes: u64,
@@ -68,12 +65,13 @@ impl BenchResult {
         let init_mb = self.initial_bytes as f64 / (1024.0 * 1024.0);
         let final_mb = self.final_bytes as f64 / (1024.0 * 1024.0);
         let delta = if self.initial_bytes > 0 {
-            ((self.final_bytes as f64 - self.initial_bytes as f64) / self.initial_bytes as f64) * 100.0
+            ((self.final_bytes as f64 - self.initial_bytes as f64) / self.initial_bytes as f64)
+                * 100.0
         } else {
             0.0
         };
         lines.push(format!(
-            "Size: {:.1} MB -> {:.1} MB ({:+.1}%)",
+            "Size: {:.1} MiB -> {:.1} MiB ({:+.1}%)",
             init_mb, final_mb, delta
         ));
 
@@ -95,12 +93,30 @@ impl BenchResult {
             "Pages: {} source -> {} output{}",
             self.pages_source,
             self.pages_output,
-            if self.pages_source != self.pages_output { "  MISMATCH!" } else { "" }
+            if self.pages_source != self.pages_output {
+                "  MISMATCH!"
+            } else {
+                ""
+            }
         ));
 
         if !self.psnr_samples.is_empty() {
-            let min = self.psnr_samples.iter().cloned().fold(f64::INFINITY, f64::min);
-            let avg = self.psnr_samples.iter().sum::<f64>() / self.psnr_samples.len() as f64;
+            let min = self
+                .psnr_samples
+                .iter()
+                .cloned()
+                .fold(f64::INFINITY, f64::min);
+            let finite: Vec<_> = self
+                .psnr_samples
+                .iter()
+                .copied()
+                .filter(|v| v.is_finite())
+                .collect();
+            let avg = if finite.is_empty() {
+                f64::INFINITY
+            } else {
+                finite.iter().sum::<f64>() / finite.len() as f64
+            };
             lines.push(format!(
                 "PSNR: avg {:.1} dB, min {:.1} dB over {} sampled page(s)",
                 avg,
@@ -151,11 +167,18 @@ impl BenchmarkRunner {
     /// CLI entry point: parses args, runs the benchmark, prints results.
     pub fn run_cli(args: &[String]) {
         let mut sources = Vec::new();
-        let mut temp_folder = env::temp_dir().join("comic_converter_bench").to_string_lossy().to_string();
-        let mut final_folder = env::temp_dir().join("comic_converter_bench_out").to_string_lossy().to_string();
+        let mut temp_folder = env::temp_dir()
+            .join("comic_converter_bench")
+            .to_string_lossy()
+            .to_string();
+        let mut final_folder = env::temp_dir()
+            .join("comic_converter_bench_out")
+            .to_string_lossy()
+            .to_string();
         let mut fallback_7z = String::new();
         let mut threads = num_cpus::get();
         let mut resize = "100%".to_string();
+        let mut fast = false;
         let mut quality = 67.0f32;
         let mut trim_pages = true;
         let mut smart_trim_pages = false;
@@ -167,8 +190,8 @@ impl BenchmarkRunner {
         let mut i = 1;
         while i < args.len() {
             match args[i].as_str() {
-                "--temp" | "--final" | "--7z" | "--threads" | "--resize"
-                | "--quality" | "--trim-min" | "--trim-threshold" | "--trim-tolerance" => {
+                "--temp" | "--final" | "--7z" | "--threads" | "--resize" | "--quality"
+                | "--trim-min" | "--trim-threshold" | "--trim-tolerance" => {
                     let key = args[i].as_str();
                     i += 1;
                     if i >= args.len() {
@@ -182,12 +205,17 @@ impl BenchmarkRunner {
                         "--threads" => threads = args[i].parse().unwrap_or(threads),
                         "--resize" => resize = args[i].clone(),
                         "--quality" => quality = args[i].parse().unwrap_or(quality),
-                        "--trim-min" => trim_min_size = args[i].parse::<f64>().unwrap_or(75.0) / 100.0,
-                        "--trim-threshold" => smart_trim_threshold = args[i].parse::<f64>().unwrap_or(97.0) / 100.0,
+                        "--trim-min" => {
+                            trim_min_size = args[i].parse::<f64>().unwrap_or(75.0) / 100.0
+                        }
+                        "--trim-threshold" => {
+                            smart_trim_threshold = args[i].parse::<f64>().unwrap_or(97.0) / 100.0
+                        }
                         "--trim-tolerance" => smart_trim_tolerance = args[i].parse().unwrap_or(8.0),
                         _ => {}
                     }
                 }
+                "--fast" => fast = true,
                 "--no-trim" => trim_pages = false,
                 "--smart-trim" => smart_trim_pages = true,
                 // Marker flag only; sources are collected as positional args.
@@ -205,8 +233,9 @@ impl BenchmarkRunner {
             println!("  --final <dir>         Output folder (default: system temp)");
             println!("  --7z <path>           Path to 7z.exe (needed for CBR/RAR)");
             println!("  --threads <n>         Worker threads (default: all cores)");
-            println!("  --resize <pct>        Resize percentage, e.g. 75 or 75%% (default: 100)");
+            println!("  --resize <pct>        Resize percentage, e.g. 75 or 75% (default: 100)");
             println!("  --quality <q>         WebP quality 0-100 (default: 67)");
+            println!("  --fast                Faster WebP encoding (may produce larger files)");
             println!("  --no-trim             Disable standard trim");
             println!("  --smart-trim          Enable smart trim");
             println!("  --trim-min <pct>      Min kept size % (default: 75)");
@@ -223,6 +252,7 @@ impl BenchmarkRunner {
             threads,
             resize,
             quality,
+            fast,
             trim_pages,
             smart_trim_pages,
             trim_min_size,
@@ -232,8 +262,8 @@ impl BenchmarkRunner {
 
         println!("Benchmarking {} source(s)...", cfg.sources.len());
         println!(
-            "Settings: threads={} quality={} resize={} trim={} smart_trim={}",
-            cfg.threads, cfg.quality, cfg.resize, cfg.trim_pages, cfg.smart_trim_pages
+            "Settings: threads={} quality={} resize={} trim={} smart_trim={} fast={}",
+            cfg.threads, cfg.quality, cfg.resize, cfg.trim_pages, cfg.smart_trim_pages, cfg.fast
         );
         println!();
 
@@ -266,16 +296,23 @@ impl BenchmarkRunner {
         );
         if total_init > 0 {
             println!(
-                "Size: {:.1} MB -> {:.1} MB ({:+.1}%)",
+                "Size: {:.1} MiB -> {:.1} MiB ({:+.1}%)",
                 total_init as f64 / (1024.0 * 1024.0),
                 total_final as f64 / (1024.0 * 1024.0),
                 ((total_final as f64 - total_init as f64) / total_init as f64) * 100.0
             );
         }
         if total_secs > 0.0 && total_pages > 0 {
-            println!("Overall throughput: {:.1} pages/s", total_pages as f64 / total_secs);
+            println!(
+                "Overall throughput: {:.1} pages/s",
+                total_pages as f64 / total_secs
+            );
         }
-        println!("Result: {} passed, {} failed", results.len() - failed, failed);
+        println!(
+            "Result: {} passed, {} failed",
+            results.len() - failed,
+            failed
+        );
 
         std::process::exit(if failed > 0 { 1 } else { 0 });
     }
@@ -317,61 +354,82 @@ impl BenchmarkRunner {
 
         let initial_bytes = fs::metadata(source).map(|m| m.len()).unwrap_or(0);
 
-        // Per-run isolated temp/final dirs so runs don't interfere.
-        let run_id = chrono::Local::now().format("%Y%m%d_%H%M%S%.3f");
-        let temp_dir = Path::new(&cfg.temp_folder).join(format!("_bench_{}", run_id));
-        let final_dir = Path::new(&cfg.final_folder).join(format!("_bench_out_{}", run_id));
-        let _ = fs::create_dir_all(&temp_dir);
-        let _ = fs::create_dir_all(&final_dir);
-
-        // ---- Count source pages (extract to a scratch dir first) ----
-        // NOTE: must live OUTSIDE the per-run pipeline temp dir, otherwise the
-        // processor would treat the raw extracted pages as work output and
-        // archive them alongside the converted result.
-        let scratch = Path::new(&cfg.temp_folder).join(format!("_bench_scratch_{}", run_id));
-        let count_start = Instant::now();
+        let create = || -> Result<_, String> {
+            Ok((
+                Workspace::create(Path::new(&cfg.temp_folder))?,
+                Workspace::create(Path::new(&cfg.final_folder))?,
+            ))
+        };
+        let (temp, output) = match create() {
+            Ok(dirs) => dirs,
+            Err(e) => {
+                return BenchResult {
+                    name,
+                    initial_bytes,
+                    errors: vec![e],
+                    ..Default::default()
+                };
+            }
+        };
+        let temp_dir = temp.path.join("work");
+        let final_dir = &output.path;
+        let scratch = temp.path.join("originals");
         let src_page_files = match Self::extract_to(source, &scratch, &cfg.fallback_7z) {
             Ok(files) => files,
             Err(e) => {
                 errors.push(format!("Failed to extract source for counting: {}", e));
-                return Self::finish(name, initial_bytes, 0, None, 0, 0, Vec::new(), errors, warnings);
+                return BenchResult {
+                    name,
+                    initial_bytes,
+                    errors,
+                    ..Default::default()
+                };
             }
         };
-        let _ = count_start.elapsed();
+
         let pages_source = src_page_files.len();
         if pages_source == 0 {
             errors.push("No pages found in source archive.".to_string());
-            return Self::finish(name, initial_bytes, 0, None, 0, 0, Vec::new(), errors, warnings);
+            return BenchResult {
+                name,
+                initial_bytes,
+                errors,
+                ..Default::default()
+            };
         }
 
-        // Keep a small sample of original pages in memory for PSNR later
-        // (bounded so memory doesn't explode on huge archives).
-        const SAMPLE_COUNT: usize = 8;
-        let sample_step = (pages_source / SAMPLE_COUNT).max(1);
-        let sample_paths: Vec<PathBuf> = src_page_files
+        // Match relative paths so that two chapters can both have a page 001.
+        let samples: Vec<_> = src_page_files
             .iter()
-            .step_by(sample_step)
-            .take(SAMPLE_COUNT)
-            .cloned()
+            .step_by((pages_source / 8).max(1))
+            .take(8)
+            .map(|(path, dest)| (dest, path))
             .collect();
-        let mut originals: Vec<(String, image::RgbaImage)> = Vec::new();
-        for sp in &sample_paths {
-            if let Ok(img) = image::open(sp) {
-                originals.push((sp.file_name().unwrap_or_default().to_string_lossy().to_string(), img.to_rgba8()));
-            }
-        }
+        let engine = ImageEngine {
+            trim_pages: cfg.trim_pages,
+            smart_trim_pages: cfg.smart_trim_pages,
+            trim_min_size: cfg.trim_min_size,
+            smart_trim_threshold: cfg.smart_trim_threshold,
+            smart_trim_tolerance: cfg.smart_trim_tolerance,
+            resize_percentage: ComicProcessor::parse_resize_percentage(&cfg.resize),
+            quality: cfg.quality,
+            fast: cfg.fast,
+        };
 
         // ---- Run the real pipeline with phase timing ----
-        let timings = Self::run_pipeline(cfg, source, &temp_dir, &final_dir, &mut errors);
+        let timings = Self::run_pipeline(cfg, source, &temp_dir, final_dir, &mut errors);
 
         // ---- Locate the produced archive(s) ----
-        let outputs: Vec<PathBuf> = fs::read_dir(&final_dir)
+        let outputs: Vec<PathBuf> = fs::read_dir(final_dir)
             .map(|rd| {
                 rd.flatten()
                     .map(|e| e.path())
                     .filter(|p| {
                         matches!(
-                            p.extension().and_then(|e| e.to_str()).map(|e| e.to_lowercase()).as_deref(),
+                            p.extension()
+                                .and_then(|e| e.to_str())
+                                .map(|e| e.to_lowercase())
+                                .as_deref(),
                             Some("cbz") | Some("zip")
                         )
                     })
@@ -387,46 +445,38 @@ impl BenchmarkRunner {
         let mut psnr_samples = Vec::new();
 
         for out in &outputs {
-            match Self::read_zip_entries(out) {
-                Ok(entries) => {
-                    pages_output += entries.len();
-                    // PSNR on sampled pages
-                    for (entry_name, bytes) in &entries {
-                        let stem = Path::new(entry_name)
-                            .file_stem()
-                            .map(|s| s.to_string_lossy().to_string())
-                            .unwrap_or_default();
-                        if let Some((_, orig)) = originals.iter().find(|(n, _)| {
-                            Path::new(n).file_stem().map(|s| s.to_string_lossy().to_string()) == Some(stem.clone())
-                        }) {
-                            match Self::decode_webp(bytes) {
-                                Some(conv) => {
-                                    // If trimming changed dimensions we can't compare directly;
-                                    // record a warning instead of a bogus PSNR.
-                                    if conv.dimensions() == orig.dimensions() {
-                                        if let Some(p) = psnr_rgba(orig.as_raw(), conv.as_raw()) {
-                                            psnr_samples.push(p);
-                                        } else {
-                                            psnr_samples.push(f64::INFINITY); // pixel-identical
-                                        }
-                                    } else {
-                                        warnings.push(format!(
-                                            "Page '{}': dimensions changed {}x{} -> {}x{} (trim applied)",
-                                            stem,
-                                            orig.width(),
-                                            orig.height(),
-                                            conv.width(),
-                                            conv.height()
-                                        ));
-                                    }
-                                }
-                                None => warnings.push(format!("Page '{}': could not decode output WebP", stem)),
-                            }
-                        }
-                    }
+            let result = Self::visit_pages(out, |entry, bytes| {
+                pages_output += 1;
+                if !entry
+                    .extension()
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case("webp"))
+                {
+                    return Err(format!("Unconverted page: {}", entry.display()));
                 }
-                Err(e) => errors.push(format!("Failed to read output {}: {}", out.display(), e)),
+                if let Some((_, source)) = samples.iter().find(|(path, _)| *path == entry) {
+                    let img = image::open(source).map_err(|e| e.to_string())?;
+                    let reference = engine.prepare(img)?.into_rgba8();
+                    let page = Self::decode_webp(bytes)
+                        .ok_or_else(|| format!("Invalid WebP: {}", entry.display()))?;
+                    if reference.dimensions() != page.dimensions() {
+                        return Err(format!("Unexpected page size: {}", entry.display()));
+                    }
+                    psnr_samples.push(
+                        psnr_rgba(reference.as_raw(), page.as_raw()).unwrap_or(f64::INFINITY),
+                    );
+                }
+                Ok(())
+            });
+            if let Err(e) = result {
+                errors.push(e);
             }
+        }
+        if psnr_samples.len() != samples.len() {
+            errors.push(format!(
+                "Matched {} of {} sample pages",
+                psnr_samples.len(),
+                samples.len()
+            ));
         }
 
         // Page integrity check
@@ -438,13 +488,23 @@ impl BenchmarkRunner {
         }
 
         // Quality gate: q67 WebP should land well above these thresholds.
-        let finite: Vec<f64> = psnr_samples.iter().cloned().filter(|p| p.is_finite()).collect();
+        let finite: Vec<f64> = psnr_samples
+            .iter()
+            .cloned()
+            .filter(|p| p.is_finite())
+            .collect();
         if !finite.is_empty() {
             let min = finite.iter().cloned().fold(f64::INFINITY, f64::min);
             if min < 28.0 {
-                errors.push(format!("Perceived quality too low: min PSNR {:.1} dB (< 28)", min));
+                errors.push(format!(
+                    "Perceived quality too low: min PSNR {:.1} dB (< 28)",
+                    min
+                ));
             } else if min < 32.0 {
-                warnings.push(format!("Perceived quality borderline: min PSNR {:.1} dB (< 32)", min));
+                warnings.push(format!(
+                    "Perceived quality borderline: min PSNR {:.1} dB (< 32)",
+                    min
+                ));
             }
         }
 
@@ -455,35 +515,6 @@ impl BenchmarkRunner {
             .map(|m| m.len())
             .sum();
 
-        // Cleanup this run's dirs
-        let _ = fs::remove_dir_all(&temp_dir);
-        let _ = fs::remove_dir_all(&final_dir);
-        let _ = fs::remove_dir_all(&scratch);
-
-        Self::finish(
-            name,
-            initial_bytes,
-            final_bytes,
-            timings,
-            pages_source,
-            pages_output,
-            psnr_samples,
-            errors,
-            warnings,
-        )
-    }
-
-    fn finish(
-        name: String,
-        initial_bytes: u64,
-        final_bytes: u64,
-        timings: Option<PhaseTimings>,
-        pages_source: usize,
-        pages_output: usize,
-        psnr_samples: Vec<f64>,
-        errors: Vec<String>,
-        warnings: Vec<String>,
-    ) -> BenchResult {
         BenchResult {
             name,
             initial_bytes,
@@ -497,8 +528,6 @@ impl BenchmarkRunner {
         }
     }
 
-    /// Runs the actual ComicProcessor pipeline against one source, timing each phase
-    /// by watching progress messages.
     fn run_pipeline(
         cfg: &BenchmarkConfig,
         source: &Path,
@@ -514,6 +543,7 @@ impl BenchmarkRunner {
             threads: cfg.threads,
             resize: cfg.resize.clone(),
             quality: cfg.quality,
+            fast: cfg.fast,
             delete_source: false,
             copy_final: true,
             trim_pages: cfg.trim_pages,
@@ -527,138 +557,43 @@ impl BenchmarkRunner {
         };
 
         let (tx, rx) = mpsc::channel();
-        let handle = std::thread::spawn(move || {
-            let _ = ComicProcessor::process(&ctx, tx);
-        });
-
-        // Track phase boundaries from progress messages. Extraction itself is
-        // silent in the parallel extractor, so its end is inferred from the
-        // next step's header message.
-        let (mut ex_s, mut ex_e) = (None, None);
-        let (mut cv_s, mut cv_e) = (None, None);
-        let (mut ar_s, mut ar_e) = (None, None);
-        while let Ok(msg) = rx.recv() {
-            let m = &msg.message;
-            if m.contains("Extracting archives") {
-                if ex_s.is_none() { ex_s = Some(Instant::now()); }
-            } else if m.contains("Creating target folder structure") {
-                if ex_e.is_none() { ex_e = Some(Instant::now()); }
-            } else if m.contains("Converting images") {
-                if ex_e.is_none() { ex_e = Some(Instant::now()); }
-                if cv_s.is_none() { cv_s = Some(Instant::now()); }
-            } else if m.contains("Converted ") {
-                cv_e = Some(Instant::now());
-            } else if m.contains("Conversion complete") {
-                if cv_e.is_none() { cv_e = Some(Instant::now()); }
-            } else if m.contains("Archiving results") {
-                if cv_e.is_none() { cv_e = Some(Instant::now()); }
-                if ar_s.is_none() { ar_s = Some(Instant::now()); }
-            } else if m.contains("Final converted size") || m.contains("Process completed") {
-                if ar_e.is_none() { ar_e = Some(Instant::now()); }
+        drop(rx);
+        match ComicProcessor::process(&ctx, tx) {
+            Ok(timings) => Some(timings),
+            Err(err) => {
+                errors.push(err);
+                None
             }
         }
-        handle.join().ok()?;
-
-        // Graceful fallbacks when a marker never arrived.
-        let start_all = ex_s.or(cv_s).or(ar_s);
-        let end_all = ar_e.or(cv_e).or(ex_e).or(start_all);
-        let ex_e = ex_e.or(cv_s).or(end_all);
-        let cv_s = cv_s.or(ex_e);
-        let cv_e = cv_e.or(ar_s).or(end_all);
-        let ar_s = ar_s.or(cv_e);
-        let ar_e = ar_e.or(end_all);
-
-        if start_all.is_none() {
-            errors.push("Pipeline produced no progress messages.".to_string());
-            return None;
-        }
-
-        let dur = |s: Option<Instant>, e: Option<Instant>| -> f64 {
-            match (s, e) {
-                (Some(s), Some(e)) => e.duration_since(s).as_secs_f64(),
-                _ => 0.0,
-            }
-        };
-
-        Some(PhaseTimings {
-            extract_secs: dur(ex_s, ex_e),
-            convert_secs: dur(cv_s, cv_e).max(0.001),
-            archive_secs: dur(ar_s, ar_e),
-        })
     }
 
-    fn extract_to(dir: &Path, dest: &Path, fallback_7z: &str) -> Result<Vec<PathBuf>, String> {
-        fs::create_dir_all(dest).map_err(|e| e.to_string())?;
-        let ext = Path::new(dir)
-            .extension()
-            .and_then(|e| e.to_str())
-            .unwrap_or("")
-            .to_lowercase();
-
-        if ext == "zip" || ext == "cbz" {
-            let f = fs::File::open(dir).map_err(|e| e.to_string())?;
-            let mut ar = ZipArchive::new(f).map_err(|e| e.to_string())?;
-            ar.extract(dest).map_err(|e| e.to_string())?;
-        } else {
-            // 7z path (cbr/rar/7z)
-            if fallback_7z.trim().is_empty() || !Path::new(fallback_7z).exists() {
-                return Err("CBR/RAR source requires a valid 7z.exe path".to_string());
-            }
-            let mut cmd = std::process::Command::new(fallback_7z);
-            cmd.arg("x")
-                .arg(dir)
-                .arg(format!("-o{}", dest.display()))
-                .arg("-y");
-            #[cfg(windows)]
-            {
-                use std::os::windows::process::CommandExt;
-                cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
-            }
-            let output = cmd
-                .output()
-                .map_err(|e| format!("7z launch failed: {}", e))?;
-            if !output.status.success() {
-                return Err(format!(
-                    "7z failed: {}",
-                    String::from_utf8_lossy(&output.stderr).trim()
-                ));
-            }
-        }
-
-        let mut files = Vec::new();
-        for entry in walkdir::WalkDir::new(dest) {
-            let e = entry.map_err(|e| e.to_string())?;
-            if e.file_type().is_file() {
-                let ext = e
-                    .path()
-                    .extension()
-                    .and_then(|x| x.to_str())
-                    .unwrap_or("")
-                    .to_lowercase();
-                if matches!(ext.as_str(), "jpg" | "jpeg" | "png" | "webp" | "bmp" | "gif") {
-                    files.push(e.path().to_path_buf());
-                }
-            }
-        }
-        files.sort();
-        Ok(files)
+    fn extract_to(
+        dir: &Path,
+        dest: &Path,
+        fallback_7z: &str,
+    ) -> Result<Vec<(PathBuf, PathBuf)>, String> {
+        ComicProcessor::extract_archive(dir, dest, fallback_7z)?;
+        ComicProcessor::archive_pages(dest)
     }
 
-    fn read_zip_entries(path: &Path) -> Result<Vec<(String, Vec<u8>)>, String> {
+    fn visit_pages(
+        path: &Path,
+        mut visit: impl FnMut(&Path, &[u8]) -> Result<(), String>,
+    ) -> Result<(), String> {
         let f = fs::File::open(path).map_err(|e| e.to_string())?;
         let mut ar = ZipArchive::new(f).map_err(|e| e.to_string())?;
-        let mut out = Vec::new();
+        let mut buf = Vec::new();
         for i in 0..ar.len() {
             let mut file = ar.by_index(i).map_err(|e| e.to_string())?;
             if file.is_dir() {
                 continue;
             }
             let name = file.name().to_string();
-            let mut buf = Vec::with_capacity(file.size() as usize);
+            buf.clear();
             file.read_to_end(&mut buf).map_err(|e| e.to_string())?;
-            out.push((name, buf));
+            visit(Path::new(&name), &buf)?;
         }
-        Ok(out)
+        Ok(())
     }
 
     fn decode_webp(bytes: &[u8]) -> Option<image::RgbaImage> {
@@ -703,7 +638,12 @@ mod tests {
         let b = vec![101u8, 101, 101, 255];
         let p = psnr_rgba(&a, &b).unwrap();
         let expected = 10.0 * (255.0f64 * 255.0 / 1.0).log10();
-        assert!((p - expected).abs() < 1e-9, "got {} expected {}", p, expected);
+        assert!(
+            (p - expected).abs() < 1e-9,
+            "got {} expected {}",
+            p,
+            expected
+        );
     }
 
     #[test]

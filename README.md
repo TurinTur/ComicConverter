@@ -4,171 +4,124 @@ A fast, cross-platform desktop application for batch-converting comic archives
 (CBZ, ZIP, CBR, RAR, 7z or plain folders of images) into size-optimized CBZ
 files with WebP-encoded pages.
 
-It is a Rust rewrite of the original C#/.NET (WPF) version, which is archived
-in the [.net](./.net) folder. The Rust version uses the same workflow and
-options but is a single self-contained executable with no .NET runtime
-dependency.
+The active Rust crate is at the repository root. The original C# / WPF
+application is in [ComicConverter-dotnet.zip](./Archive/ComicConverter-dotnet.zip).
+Extract it into a separate directory to inspect the .NET project.
 
-## What it does
+## Build and run
 
-For every source item (archive file or folder), the app:
-
-1. **Extracts** the archive into a temp working folder
-   (ZIP/CBZ use the built-in zip handling; CBR/RAR/7z require an optional
-   path to `7z.exe`, which runs silently in the background).
-2. **Replicates** the folder structure in a target folder.
-3. **Converts** every page image to **WebP**, in parallel using all configured
-   threads:
-   - optional **trim**: crops uniform borders around each page;
-   - optional **smart trim**: also crops when small elements such as page
-     numbers interrupt an otherwise uniform border;
-   - optional **resize** by percentage (Lanczos3 filter);
-   - configurable WebP quality (default 67).
-4. **Archives** the results back to CBZ — one single CBZ for everything,
-   one CBZ per folder/file, or no zipping at all (keep folder structure).
-5. Optionally **copies** the final CBZ files to the final output folder,
-   **deletes the source** if the result is smaller, and **cleans up** the
-   temp folder.
-
-A log panel shows each step live, including initial/final sizes, the achieved
-size reduction and the total processing time. All settings are persisted to
-`settings.json` next to the executable.
-
-Typical result: a 259 MB input converted to a 77 MB CBZ (~56–70% smaller).
-
-## Installation
-
-### Option A: download / build the release binary
-
-No runtime dependencies are needed. Build from source (see below) or grab
-`target/release/comic_converter.exe`.
-
-### Option B: build from source
-
-Requirements:
-
-- [Rust](https://rustup.rs) (stable)
-- On Windows, either the MSVC Build Tools or a MinGW toolchain
-  (`x86_64-pc-windows-gnu`)
+Install [Rust](https://rustup.rs) and a native linker. On Windows, use
+the MSVC Build Tools or MinGW with the GNU Rust toolchain.
 
 ```sh
-cargo build --release
+cargo build --release --locked
+cargo test --locked
 ```
 
-The executable is written to `target/release/comic_converter.exe`.
+For Windows with MSYS2 MinGW installed in the default location, use PowerShell.
 
-> Note: on Windows the release build uses the `windows` subsystem, so no
-> console window appears when launching the GUI.
-
-## Usage
-
-### GUI
-
-Run `comic_converter.exe` (no arguments). Then:
-
-1. **Sources** – add files and/or folders with *Add Files* / *Add Folder*,
-   remove individual items with *X*, or clear the list.
-2. **Folders**
-   - *Temp Folder*: where extraction and conversion happen.
-   - *Final Folder*: where the final CBZ files are copied.
-   - *7z.exe Path (optional)*: only needed for CBR/RAR/7z inputs; leave empty
-     to use the built-in ZIP handling.
-3. **Options** (hover any control for a tooltip):
-   - *Delete Source if final size is smaller*
-   - *Delete Temp Folder at end*
-   - *Copy final zip to Final Output Folder*
-   - *Trim pages (remove borders)*
-   - *Smart Trim (ignore small elements like page numbers)*
-   - *Include volume/chapter range in name*
-4. **Trim Settings** – min size after trim (default 75%), smart threshold
-   (default 97%) and color tolerance (default 8).
-5. **Conversion Settings** – number of parallel threads (defaults to CPU
-   count), WebP quality 1–100 (default 67), resize percentage (100 = keep
-   original size).
-6. **Zip Mode** – *Single* (one CBZ for all), *Individual* (one CBZ per
-   folder/file) or *None* (keep folder structure).
-7. Press **Start** and watch the progress bar and log.
-
-Settings are saved automatically on start and on exit.
-
-### Headless benchmark mode
-
-For scripted/timed runs without the GUI:
-
-```sh
-comic_converter.exe --benchmark <sources...> [--temp <dir>] [--final <dir>] \
-    [--7z <path>] [--threads <n>] [--resize <%>] ...
+```powershell
+$env:Path = "C:\msys64\mingw64\bin;" + $env:Path
+cargo +stable-x86_64-pc-windows-gnu build --release --locked
+.\target\release\comic_converter.exe
 ```
 
-Run `comic_converter.exe --benchmark` with no sources to print all options.
+The Windows release executable opens without a console. It saves the queue
+and preferences in `settings.json` beside the executable.
 
-## Technical overview
+The application icon is embedded automatically during compilation. Its
+multi-resolution Windows ICO and matching window PNG are in `assets/`.
 
+## Convert comics
+
+1. Drag files or folders onto the window, or use **Add files** and **Add folder**.
+   Hover over a name to see its full path. The × button removes it from the queue.
+2. Select **Output** and **Working** locations outside the source folders.
+   If **Use output folder** is off, the app writes next to the working folder.
+   Set **7-Zip** to the path of `7z.exe` for CBR, RAR or 7z inputs.
+   When configured, 7-Zip also handles CBZ and ZIP. Otherwise those formats
+   use the built-in ZIP reader.
+3. Choose one combined CBZ, one CBZ per source, or folders of converted pages.
+   A source folder can contain both loose pages and archives. In individual
+   mode each archive has its own CBZ.
+4. Select **Start conversion**. Follow progress under **Activity** or use
+   **Copy log** to copy the last 4,096 lines.
+
+### Image settings
+
+- **Quality** ranges from 0 to 100 and defaults to 67. **Fast encoding**
+  uses libwebp method 2. It reduces encoding time at the cost of potentially
+  larger files and slight differences in detail. It is off by default.
+- **Trim uniform borders** removes solid margins. **Smart trim** tolerates
+  small marks such as page numbers. Both passes respect the minimum retained
+  width and height relative to the original page (75% by default).
+  The default smart threshold is 97% with 8% color tolerance.
+- **Resize** applies a Lanczos3 filter after cropping. Both `75` and `75%`
+  are accepted. With 100% and both trim options off, existing WebP pages
+  are copied directly, regardless of the quality setting.
+- **Worker threads** defaults to the logical CPU count. Lower it if several
+  high-resolution pages processing at once use too much memory.
+
+### Originals and working files
+
+Each run creates a private subdirectory under **Working**. Cleanup only
+removes that run's subdirectory. Existing output names receive a numeric suffix.
+If a page cannot be converted, the app tries to keep the original page in the
+output and logs a warning.
+
+**Delete originals if smaller** is optional and permanent. It compares total
+batch sizes and only runs after a successful, strictly smaller result. Errors,
+fallback copies and unsupported files prevent source deletion. Output includes
+supported page images (JPEG, PNG, GIF, BMP, WebP). Keep originals if you need
+additional files such as ComicInfo.xml.
+
+## Benchmark mode
+
+The CLI processes each source archive separately and removes its test outputs.
+It reports extraction, conversion and writing times. Validation and cleanup are
+outside these timings. Validation checks page counts, reads the output entries
+and compares up to eight WebP pages per archive with their cropped and resized
+source images. A sampled PSNR below 32 dB triggers a warning and below 28 dB
+fails the run.
+
+For a Windows release build, run from Command Prompt with redirected output
+to capture the report.
+
+```cmd
+target\release\comic_converter.exe --benchmark "book.cbz" "book.cbr" --7z "C:\Program Files\7-Zip\7z.exe" --smart-trim --quality 67 --threads 12 > report.txt 2>&1
 ```
-src/
-├── main.rs         GUI (egui/eframe), styling, settings wiring, worker thread
-├── processor.rs    Conversion pipeline orchestration
-├── image_engine.rs Per-image pipeline: trim → resize → WebP encode
-├── benchmark.rs    Headless CLI benchmark runner
-└── settings.rs     AppSettings struct + JSON persistence (+ unit tests)
-```
 
-### main.rs
+Add `--fast` to evaluate fast encoding. Use `--benchmark` without any
+sources to print all options.
 
-- Builds the UI with [egui](https://github.com/emilk/egui) via `eframe`
-  (immediate-mode GUI): left options panel, central sources/folders/log area,
-  bottom action bar with progress bar.
-- Applies a custom dark theme (accent colors, corner radii, text styles).
-- On *Start*, validates inputs, clones the settings into a
-  `ProcessorContext`, spawns a worker thread and receives
-  `ProgressReport { percentage, message }` updates over an
-  `std::sync::mpsc` channel, which are polled each frame into the log and
-  progress bar. The channel also guards against a dead worker so the UI never
-  stays locked.
-- The log buffer is capped (~512 KB) so long runs don't grow memory
-  indefinitely.
+### Example measurements on Windows
 
-### processor.rs
+Two runs per configuration used the same two CBZ files and one CBR file
+(804 pages, 1,100.2 MiB), 7-Zip, 12 threads, quality 67, 100% scale and both
+trim options. Times cover the three archives processed sequentially.
+The second run used the final executable with direct phase timing. Earlier
+measurements used progress messages to estimate the phase boundaries.
 
-`ComicProcessor::process` drives the six-step pipeline described above:
+| Configuration | First run | Second run | Output |
+|---|---:|---:|---:|
+| Previous release build | 51.1 s | 49.7 s | 520.9 MiB |
+| Updated, standard encoding | 49.2 s | 44.1 s | 520.9 MiB |
+| Updated, fast encoding | 29.9 s | 28.0 s | 534.5 MiB |
 
-- Size accounting before/after conversion, reported as MB and % reduction.
-- Extraction is parallelized with [rayon](https://github.com/rayon-rs/rayon);
-  7z failures are detected via exit status (never silently ignored).
-- 7z child processes are started with the Windows `CREATE_NO_WINDOW`
-  flag (0x08000000), so no console windows flash during parallel extraction.
-- Image conversion runs through rayon with per-file error collection and
-  periodic "Converted N of M files" progress reports.
-- When *Copy Final* is off, archives are written next to the temp folder so
-  they aren't destroyed by the temp cleanup.
-- Volume/chapter ranges can be parsed from names and included in output file
-  names (regex-based).
+All page counts matched. The updated benchmark compared 24 samples per run,
+including cropped pages. The lowest PSNR was 31.5 dB in standard mode and
+31.4 dB in fast mode. Both triggered a warning on the same book. The previous
+benchmark skipped cropped samples, so its quality statistics are not comparable.
 
-### image_engine.rs
+## Code map
 
-Single pass over each page held as one `RgbaImage`:
-
-1. decode via the `image` crate and convert to RGBA once;
-2. trim / smart trim by scanning border rows/columns whose pixels match the
-   background within a tolerance (percentage-based threshold); the crop is
-   only applied if the result keeps at least `min_size` of each dimension;
-3. optional Lanczos3 resize;
-4. encode with the `webp` crate at the configured quality.
-
-Already-WebP pages can be copied through without re-encoding.
-
-### benchmark.rs
-
-A CLI-only mode (`--benchmark`) that reuses the same engines to measure
-per-phase timings (extract / convert / archive) for performance work, without
-initializing any GUI.
-
-### settings.rs
-
-`AppSettings` is a plain serde struct serialized to pretty JSON
-(`settings.json`, stored next to the executable). Unknown/partial files fall
-back to per-field defaults thanks to `#[serde(default)]`; unit tests cover
-round-trips and partial-file loading.
+| Module | Responsibility |
+|---|---|
+| `src/main.rs` | egui interface, worker thread, progress messages |
+| `src/processor.rs` | File planning, parallel extraction and conversion, output and cleanup |
+| `src/image_engine.rs` | Border detection on image views, resize, WebP encoding |
+| `src/benchmark.rs` | CLI, phase timings and sample validation |
+| `src/settings.rs` | JSON preferences with defaults for missing fields |
 
 ### Dependencies
 

@@ -1,91 +1,119 @@
-use image::RgbaImage;
-use webp::Encoder;
+use image::{DynamicImage, GenericImageView, Pixel};
 use std::path::Path;
+use webp::{Encoder, WebPConfig};
 
-pub struct ImageEngine;
+pub struct ImageEngine {
+    pub trim_pages: bool,
+    pub smart_trim_pages: bool,
+    pub trim_min_size: f64,
+    pub smart_trim_threshold: f64,
+    pub smart_trim_tolerance: f64,
+    pub resize_percentage: Option<f32>,
+    pub quality: f32,
+    pub fast: bool,
+}
 
 impl ImageEngine {
-    pub fn process_image(
-        source_path: &Path,
-        dest_path: &Path,
-        trim_pages: bool,
-        smart_trim_pages: bool,
-        trim_min_size: f64,
-        smart_trim_threshold: f64,
-        smart_trim_tolerance: f64,
-        resize_percentage: Option<f32>,
-        quality: f32,
-    ) -> Result<(), String> {
-        // PERFORMANCE: convert to RGBA exactly once and stay in RgbaImage land for
-        // the whole pipeline (trim -> resize -> encode). Previously every trim pass
-        // re-converted the whole image to RGBA again.
-        let img = image::open(source_path)
-            .map_err(|e| format!("Failed to open image {:?}: {}", source_path, e))?;
-        let mut cur: RgbaImage = img.to_rgba8();
-
-        if trim_pages {
-            // Equivalent to standard Trim, but without native full fuzz trim in the standard `image` crate easily
-            // We use standard Magick's trim behavior port. For simplicity, we can do a smart trim 
-            // with 100% threshold and small fuzz for standard trim as well.
-            if let Some(bounds) = Self::calculate_smart_trim_bounds(&cur, 1.0, 5.0) {
-                if (bounds.width() as f64) >= (cur.width() as f64) * trim_min_size
-                    && (bounds.height() as f64) >= (cur.height() as f64) * trim_min_size
-                {
-                    cur = image::imageops::crop_imm(&cur, bounds.0, bounds.1, bounds.2, bounds.3).to_image();
-                }
-            }
+    pub fn process_image(&self, source_path: &Path, dest_path: &Path) -> Result<(), String> {
+        let img = image::open(source_path).map_err(|e| e.to_string())?;
+        let img = self.prepare(img)?;
+        let encoder = Encoder::from_image(&img).map_err(str::to_owned)?;
+        let mut config = WebPConfig::new().map_err(|_| "Cannot initialize WebP")?;
+        config.quality = self.quality;
+        if self.fast {
+            config.method = 2;
         }
-
-        if smart_trim_pages {
-            if let Some(bounds) = Self::calculate_smart_trim_bounds(&cur, smart_trim_threshold, smart_trim_tolerance) {
-                if (bounds.width() as f64) >= (cur.width() as f64) * trim_min_size
-                    && (bounds.height() as f64) >= (cur.height() as f64) * trim_min_size
-                {
-                    cur = image::imageops::crop_imm(&cur, bounds.0, bounds.1, bounds.2, bounds.3).to_image();
-                }
-            }
-        }
-
-        if let Some(pct) = resize_percentage {
-            if (pct - 100.0).abs() > f32::EPSILON {
-                let nwidth = ((cur.width() as f32) * (pct / 100.0)).round().max(1.0) as u32;
-                let nheight = ((cur.height() as f32) * (pct / 100.0)).round().max(1.0) as u32;
-                cur = image::imageops::resize(&cur, nwidth, nheight, image::imageops::FilterType::Lanczos3);
-            }
-        }
-
-        // Encode straight from the RGBA buffer (no extra conversion inside the encoder).
-        let (w, h) = cur.dimensions();
-        let encoder = Encoder::from_rgba(cur.as_raw(), w, h);
-        let webp_memory = encoder.encode(quality);
-
-        std::fs::write(dest_path, &*webp_memory)
-            .map_err(|e| format!("Failed to write {:?}: {}", dest_path, e))?;
-
-        Ok(())
+        let bytes = encoder
+            .encode_advanced(&config)
+            .map_err(|e| format!("WebP: {e:?}"))?;
+        std::fs::write(dest_path, &*bytes)
+            .map_err(|e| format!("Writing {}: {e}", dest_path.display()))
     }
 
-    /// Port of CalculateSmartTrimBounds from C#
-    /// PERFORMANCE: takes the raw RGBA buffer directly (converted once upstream)
-    /// and uses integer math for the per-pixel background check.
-    fn calculate_smart_trim_bounds(
-        img: &RgbaImage,
+    // Work on views of the decoded pixels. A second trim doesn't require another
+    // full-page allocation, and both passes respect the original minimum size.
+    fn crop_bounds<I: GenericImageView>(&self, img: &I) -> Rect
+    where
+        I::Pixel: Pixel<Subpixel = u8>,
+    {
+        let (w, h) = img.dimensions();
+        let mut area = Rect(0, 0, w, h);
+        for (enabled, threshold, tolerance) in [
+            (self.trim_pages, 1.0, 5.0),
+            (
+                self.smart_trim_pages,
+                self.smart_trim_threshold,
+                self.smart_trim_tolerance,
+            ),
+        ] {
+            if !enabled {
+                continue;
+            }
+            let view = img.view(area.0, area.1, area.2, area.3);
+            if let Some(bounds) = Self::calculate_smart_trim_bounds(&*view, threshold, tolerance)
+                && bounds.width() as f64 >= w as f64 * self.trim_min_size
+                && bounds.height() as f64 >= h as f64 * self.trim_min_size
+            {
+                area = Rect(area.0 + bounds.0, area.1 + bounds.1, bounds.2, bounds.3);
+            }
+        }
+        area
+    }
+
+    pub(crate) fn prepare(&self, mut img: DynamicImage) -> Result<DynamicImage, String> {
+        // Keep opaque images in RGB and scan grayscale pages before expanding them.
+        let area = match &img {
+            DynamicImage::ImageRgb8(buf) => self.crop_bounds(buf),
+            DynamicImage::ImageLuma8(buf) => self.crop_bounds(buf),
+            DynamicImage::ImageRgba8(buf) => self.crop_bounds(buf),
+            _ => {
+                let rgba = img.into_rgba8();
+                let area = self.crop_bounds(&rgba);
+                img = DynamicImage::ImageRgba8(rgba);
+                area
+            }
+        };
+        let scale = self.resize_percentage.unwrap_or(100.0) / 100.0;
+        let width = (area.2 as f32 * scale).round().max(1.0) as u32;
+        let height = (area.3 as f32 * scale).round().max(1.0) as u32;
+        if width > 16383 || height > 16383 {
+            return Err(format!(
+                "Requested size {width}x{height} exceeds WebP's 16383 px limit"
+            ));
+        }
+        if (area.2, area.3) != img.dimensions() {
+            img = img.crop_imm(area.0, area.1, area.2, area.3);
+        }
+        if (width, height) != img.dimensions() {
+            img = img.resize_exact(width, height, image::imageops::FilterType::Lanczos3);
+        }
+        if matches!(img, DynamicImage::ImageLuma8(_)) {
+            img = DynamicImage::ImageRgb8(img.into_rgb8());
+        }
+        Ok(img)
+    }
+
+    fn calculate_smart_trim_bounds<I: GenericImageView>(
+        img: &I,
         row_bg_threshold: f64,
         color_tolerance_pct: f64,
-    ) -> Option<Rect> {
+    ) -> Option<Rect>
+    where
+        I::Pixel: Pixel<Subpixel = u8>,
+    {
         let (width, height) = img.dimensions();
         if width <= 1 || height <= 1 {
             return None;
         }
-
-        let buf = img.as_raw();
-        let px = |x: u32, y: u32| -> [u8; 4] {
-            let idx = ((y as usize * width as usize) + x as usize) * 4;
-            [buf[idx], buf[idx + 1], buf[idx + 2], buf[idx + 3]]
-        };
+        let px = |x, y| img.get_pixel(x, y).to_rgb().0;
 
         // Average 4 corners
-        let corners = [(0, 0), (width - 1, 0), (0, height - 1), (width - 1, height - 1)];
+        let corners = [
+            (0, 0),
+            (width - 1, 0),
+            (0, height - 1),
+            (width - 1, height - 1),
+        ];
         let mut bg_r = 0.0;
         let mut bg_g = 0.0;
         let mut bg_b = 0.0;
@@ -142,11 +170,15 @@ impl ImageEngine {
         }
 
         let row_is_bg = |y: u32, x_from: u32, x_to: u32| -> bool {
-            line_is_background(x_to.saturating_sub(x_from) + 1, row_bg_threshold, |i| is_background(x_from + i, y))
+            line_is_background(x_to.saturating_sub(x_from) + 1, row_bg_threshold, |i| {
+                is_background(x_from + i, y)
+            })
         };
 
         let col_is_bg = |x: u32, y_from: u32, y_to: u32| -> bool {
-            line_is_background(y_to.saturating_sub(y_from) + 1, row_bg_threshold, |i| is_background(x, y_from + i))
+            line_is_background(y_to.saturating_sub(y_from) + 1, row_bg_threshold, |i| {
+                is_background(x, y_from + i)
+            })
         };
 
         let mut top = 0;
@@ -200,14 +232,55 @@ impl ImageEngine {
 pub struct Rect(pub u32, pub u32, pub u32, pub u32);
 
 impl Rect {
-    pub fn width(&self) -> u32 { self.2 }
-    pub fn height(&self) -> u32 { self.3 }
+    pub fn width(&self) -> u32 {
+        self.2
+    }
+    pub fn height(&self) -> u32 {
+        self.3
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use image::Rgba;
+    use image::{Rgba, RgbaImage};
+
+    fn engine() -> ImageEngine {
+        ImageEngine {
+            trim_pages: true,
+            smart_trim_pages: true,
+            trim_min_size: 0.75,
+            smart_trim_threshold: 0.97,
+            smart_trim_tolerance: 8.,
+            resize_percentage: None,
+            quality: 67.,
+            fast: false,
+        }
+    }
+
+    #[test]
+    fn two_trims_respect_the_original_minimum() {
+        let mut img = solid(100, 100, [255; 4]);
+        for y in 18..82 {
+            for x in 18..82 {
+                img.put_pixel(x, y, Rgba([0, 0, 0, 255]));
+            }
+        }
+        // Force strict trim to leave an 80px square, then let smart trim
+        // detect 64px of remaining content (below the original 75% limit).
+        img.put_pixel(10, 50, Rgba([0, 0, 0, 255]));
+        img.put_pixel(89, 50, Rgba([0, 0, 0, 255]));
+        img.put_pixel(50, 89, Rgba([0, 0, 0, 255]));
+        img.put_pixel(50, 10, Rgba([0, 0, 0, 255]));
+        assert_eq!(engine().prepare(img.into()).unwrap().dimensions(), (80, 80));
+    }
+
+    #[test]
+    fn oversized_resize_returns_error_before_allocating() {
+        let mut e = engine();
+        e.resize_percentage = Some(100000.0);
+        assert!(e.prepare(solid(40, 40, [255; 4]).into()).is_err());
+    }
 
     fn solid(w: u32, h: u32, c: [u8; 4]) -> RgbaImage {
         RgbaImage::from_pixel(w, h, Rgba(c))
@@ -250,8 +323,17 @@ mod tests {
 
     #[test]
     fn tiny_image_returns_none() {
-        assert!(ImageEngine::calculate_smart_trim_bounds(&solid(1, 1, [0, 0, 0, 255]), 1.0, 5.0).is_none());
-        assert!(ImageEngine::calculate_smart_trim_bounds(&solid(2, 1, [0, 0, 0, 255]), 1.0, 5.0).is_none());
-        assert!(ImageEngine::calculate_smart_trim_bounds(&solid(1, 2, [0, 0, 0, 255]), 1.0, 5.0).is_none());
+        assert!(
+            ImageEngine::calculate_smart_trim_bounds(&solid(1, 1, [0, 0, 0, 255]), 1.0, 5.0)
+                .is_none()
+        );
+        assert!(
+            ImageEngine::calculate_smart_trim_bounds(&solid(2, 1, [0, 0, 0, 255]), 1.0, 5.0)
+                .is_none()
+        );
+        assert!(
+            ImageEngine::calculate_smart_trim_bounds(&solid(1, 2, [0, 0, 0, 255]), 1.0, 5.0)
+                .is_none()
+        );
     }
 }

@@ -1,3 +1,5 @@
+> Historical notes from August 2026. The current Rust project is at the repository root. See [README.md](./README.md) for build instructions, current features and benchmarks.
+
 # ComicConverter RustVersion2 — Session Handoff
 
 Date: 2026-08-21 (updated same day, session 2)
